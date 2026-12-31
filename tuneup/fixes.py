@@ -95,10 +95,17 @@ def _redacted_diff(before: str, after: str) -> str:
     return "\n".join(lines) or "(no textual change)"
 
 
+def _no_such_code(notes: list[str]) -> FixRefused:
+    """The code matched nothing; the finding may belong to a check that did not run, so say which."""
+    return FixRefused(" ".join([NO_SUCH_CODE, *notes]))
+
+
 def _find_in_fleet(code: str, active: str) -> tuple[profiles.ProfileSnapshot, Finding]:
     """A code hashes its profile's name, so it names one profile. Two profiles sharing a code
     would be a hash collision, which is refused rather than guessed."""
-    matches = [(s, f) for s in profiles.read_fleet() for f in report.findings_for(s, active) if f.code == code]
+    notes: list[str] = []
+    fleet = profiles.read_fleet()
+    matches = [(s, f) for s in fleet for f in report.findings_for(s, active, notes=notes) if f.code == code]
     owners = sorted({snapshot.name for snapshot, _ in matches})
     if len(owners) > 1:
         raise FixRefused(
@@ -106,7 +113,7 @@ def _find_in_fleet(code: str, active: str) -> tuple[profiles.ProfileSnapshot, Fi
             "to change. Use /tuneup fix inside the profile you mean. Nothing changed."
         )
     if not matches:
-        raise FixRefused(NO_SUCH_CODE)
+        raise _no_such_code(notes)
     return matches[0]
 
 
@@ -118,7 +125,8 @@ def _find(code: str, profile: str | None, active: str) -> tuple[profiles.Profile
         raise FixRefused(f"No profile named {profile!r}. Nothing changed.")
     if snapshot.status != "ok":
         raise FixRefused(f"Profile {profile} could not be read ({snapshot.note}). Nothing changed.")
-    for finding in report.findings_for(snapshot, active):
+    notes: list[str] = []
+    for finding in report.findings_for(snapshot, active, notes=notes):
         if finding.code == code:
             return snapshot, finding
     for other in profiles.read_fleet():
@@ -127,7 +135,7 @@ def _find(code: str, profile: str | None, active: str) -> tuple[profiles.Profile
             raise FixRefused(
                 f"That code belongs to profile {other.name}: run `{command}` in a terminal. Nothing changed."
             )
-    raise FixRefused(NO_SUCH_CODE)
+    raise _no_such_code(notes)
 
 
 def prepare(code: str, profile: str | None, active: str) -> FixPlan:

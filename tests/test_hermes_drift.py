@@ -94,6 +94,20 @@ def test_a_check_that_cannot_run_is_named_and_the_rest_still_report(make_profile
     assert "sk-live" not in out
 
 
+def test_listing_or_looking_up_a_fix_says_when_a_check_did_not_run(make_profile, monkeypatch):
+    import agent.context_compressor as cc
+
+    rule = "model: {default: gpt-6.1-sol, provider: openai-codex}\ncompression: {model_thresholds: {'openrouter:kimi': 0.8}}\n"
+    make_profile("default", rule)
+    monkeypatch.setattr(cc, "_model_threshold_key_rank", _fail)
+    chat = mock.MagicMock(**{"current_cron_execution.return_value": None})
+    listed = commands.handle("fix", ctx=chat, platform="cli")
+    assert "dead_rules check did not run" in listed and "Nothing to fix" not in listed
+    for profile in ("default", None):
+        with pytest.raises(fixes.FixRefused, match="dead_rules check did not run"):
+            fixes.prepare("abc123", profile=profile, active="default")
+
+
 def test_an_unknown_subagent_cap_is_not_priced_as_no_cap(make_profile, monkeypatch):
     import tools.delegate_tool
 

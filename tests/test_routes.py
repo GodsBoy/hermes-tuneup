@@ -101,7 +101,10 @@ def test_a_cap_leaves_out_the_tokens_kept_free_for_the_reply(monkeypatch):
     """The cap decided the trigger, so the reservation is not a reason for it."""
     monkeypatch.setattr(routes.adapter, "_output_reservation", lambda *args, **kwargs: 128_000)
     cfg = _cfg("model: {default: claude-opus-5-5, provider: anthropic}\ncompression: {threshold_tokens: 256000}\n")
-    assert "kept free" not in _by_role(routes.build_routes(cfg))["main"][0].explain
+    main = _by_role(routes.build_routes(cfg))["main"][0]
+    assert main.explain == (
+        "compacts at about 256K tokens (26% of a 1M window): capped by threshold_tokens instead of 436K"
+    )
 
 
 def test_auto_summariser_follows_the_main_route():

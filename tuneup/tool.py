@@ -9,6 +9,7 @@ from .redact import clean
 from .severity import severity_counts
 
 MAX_BYTES = 6000
+MAX_NOTES = 5  # one note per profile could crowd out the profiles
 
 SCHEMA = {
     "name": "tuneup_check",
@@ -79,8 +80,7 @@ def _shape(rep: dict, scope: str, include: set[str]) -> dict:
         "active_profile": rep["active_profile"],
         "profiles": entries,
         "truncated": False,
-        # A few are enough to say what is missing; one per profile could crowd out the profiles.
-        **({"notes": rep["notes"][:5]} if rep["notes"] else {}),
+        **({"notes": rep["notes"][:MAX_NOTES]} if rep["notes"] else {}),
     }
     while len(json.dumps(out).encode("utf-8")) > MAX_BYTES and len(out["profiles"]) > 1:
         non_active = [i for i, e in enumerate(out["profiles"]) if not e["active"]]

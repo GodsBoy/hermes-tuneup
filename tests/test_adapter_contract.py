@@ -371,6 +371,16 @@ def test_a_method_that_gained_an_optional_argument_still_works(monkeypatch):
     assert _preview().tokens == 500_000
 
 
+def test_names_only_newer_hermes_versions_need_are_checked_there(monkeypatch):
+    models_dev = pytest.importorskip("agent.models_dev")
+    if not hasattr(models_dev, "cached_catalog_only"):
+        pytest.skip("this Hermes does not decide the reservation by route")
+    monkeypatch.delattr(models_dev, "cached_catalog_only")
+    assert adapter.drift() == ["agent.models_dev.cached_catalog_only"]
+    with pytest.raises(adapter.Unresolved, match="cached_catalog_only"):
+        _preview()
+
+
 def test_an_unexpected_hermes_error_is_reported_by_type_only(monkeypatch):
     from agent.context_compressor import ContextCompressor
 

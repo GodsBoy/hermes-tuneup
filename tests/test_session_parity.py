@@ -101,6 +101,12 @@ CONFIGURED_ENDPOINTS = {
         model: {default: claude-opus-5-5, provider: "custom:relay"}
         custom_providers: [{name: relay, base_url: "https://relay.example/v1", api_mode: anthropic_messages}]
     """,
+    "the second of two custom providers that share a URL": """
+        model: {default: claude-opus-5-5, provider: "custom:messages"}
+        custom_providers:
+          - {name: chat, base_url: "https://relay.example/v1", api_mode: chat_completions}
+          - {name: messages, base_url: "https://relay.example/v1", api_mode: anthropic_messages}
+    """,
     "a built-in provider pointed at a chat relay": """
         model: {default: MiniMax-M3, provider: minimax, base_url: "https://relay.example/v1"}
     """,

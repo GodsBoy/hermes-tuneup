@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import copy
 import functools
-import importlib
 import inspect
+import pkgutil
 import shutil
 import tempfile
 from contextlib import contextmanager
@@ -26,7 +26,6 @@ from types import SimpleNamespace
 from typing import Any, Callable, Iterator
 
 from .config_access import section as _section
-
 
 
 def _called(positional: int, *keywords: str) -> tuple[int, tuple[str, ...]]:
@@ -77,6 +76,13 @@ _ENTRY_POINTS: dict[str, list[tuple[int, tuple[str, ...]]]] = {
     "tools.delegate_tool:_child_compression_cap_tokens": [_called(1)],
 }
 
+# Needed as well where Hermes decides the output reservation from the route.
+_ROUTE_RESERVATION = "agent.compaction.output_reservation:route_output_reservation"
+_ROUTE_RESERVATION_ENTRY_POINTS = {
+    "agent.models_dev:cached_catalog_only": [_called(0)],
+    "hermes_cli.runtime_provider:_api_key_provider_api_mode": [_called(5, "opencode_by_model")],
+}
+
 # The only files a window lookup reads from a profile's home. Copied one by one and
 # size-capped: a profile's cache/ directory can hold many gigabytes of unrelated data.
 _CACHE_FILES = (
@@ -122,9 +128,8 @@ def hermes_version() -> str:
 
 def _lookup(name: str) -> Any:
     """The object behind "module:attribute.path", or None when this Hermes does not have it."""
-    module, _, path = name.partition(":")
     try:
-        return functools.reduce(getattr, path.split("."), importlib.import_module(module))
+        return pkgutil.resolve_name(name)
     except Exception:
         return None
 
@@ -141,12 +146,15 @@ def _accepts(target: Any, calls: list[tuple[int, tuple[str, ...]]]) -> bool:
 
 def drift(*names: str) -> list[str]:
     """The names, out of these or all tuneup needs, that this Hermes lacks or takes other arguments for."""
+    known = dict(_ENTRY_POINTS)
+    if _lookup(_ROUTE_RESERVATION) is not None:
+        known.update(_ROUTE_RESERVATION_ENTRY_POINTS)
     changed = []
-    for name in names or _ENTRY_POINTS:
+    for name in names or known:
         target = _lookup(name)
         if target is None:
             changed.append(name.replace(":", "."))
-        elif not _accepts(target, _ENTRY_POINTS[name]):
+        elif not _accepts(target, known[name]):
             changed.append(f"{name.replace(':', '.')} (different arguments)")
     return changed
 
@@ -422,16 +430,18 @@ def _custom_endpoint(config: dict, provider: str) -> tuple[str, str]:
         found = resolve_custom_provider(provider, entries)
         if found is None:
             return "", ""
-        entry = next((e for e in entries if found.base_url in (e.get("base_url"), e.get("url"), e.get("api"))), {})
+        # By name through Hermes again, because two entries can share a URL and differ in API mode.
+        entry = next((e for e in entries if resolve_custom_provider(provider, [e]) is not None), {})
     return found.base_url, str(entry.get("api_mode") or entry.get("transport") or "")
 
 
 def _endpoint(config: dict, provider: str, pinned: dict | None) -> tuple[str, str]:
     """(base URL, configured API mode) of a route: its own pin, the main model's, or the provider's default."""
     main = _section(config, "model")
-    if not (pinned or {}).get("base_url") and runtime_identity("", str(main.get("provider") or ""))[1] == provider:
-        pinned = {**main, **{k: v for k, v in (pinned or {}).items() if v}}
-    base_url, api_mode = (str((pinned or {}).get(k) or "").strip() for k in ("base_url", "api_mode"))
+    pinned = pinned or {}
+    if not pinned.get("base_url") and runtime_identity("", str(main.get("provider") or ""))[1] == provider:
+        pinned = {**main, **{k: v for k, v in pinned.items() if v}}
+    base_url, api_mode = (str(pinned.get(k) or "").strip() for k in ("base_url", "api_mode"))
     if not base_url:
         base_url, custom_mode = _custom_endpoint(config, provider)
         api_mode = api_mode or custom_mode
@@ -455,13 +465,14 @@ def _output_reservation(config: dict, model: str, provider: str, pinned: dict | 
     from agent.agent_init import _compressor_max_tokens
 
     model, provider = runtime_identity(model, provider)
-    decided_by_wire = _lookup("agent.compaction.output_reservation:route_output_reservation") is not None
+    decided_by_wire = _lookup(_ROUTE_RESERVATION) is not None
     if decided_by_wire and provider == "moa":
         # Hermes would resolve the aggregator's API key here, so ask for the aggregator's route instead.
         aggregator = _moa_aggregator(config, model)
         return _output_reservation(config, *aggregator) if aggregator else None
     base_url, api_mode = _endpoint(config, provider, pinned)
     if decided_by_wire:
+        _require(*_ROUTE_RESERVATION_ENTRY_POINTS)
         from agent.models_dev import cached_catalog_only
         from hermes_cli.runtime_provider import _api_key_provider_api_mode
 

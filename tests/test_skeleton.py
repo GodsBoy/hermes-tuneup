@@ -31,6 +31,12 @@ def test_every_place_that_names_the_version_agrees():
     assert f"version-{version}-" in (REPO_ROOT / "README.md").read_text(encoding="utf-8")
 
 
+def test_ci_tests_the_oldest_hermes_the_manifest_allows():
+    oldest = _manifest()["requires_hermes"].removeprefix(">=")
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert f'"name": "v{oldest}"' in workflow
+
+
 def test_register_records_exactly_what_the_manifest_declares(recording_ctx):
     plugin = load_plugin_module()
     plugin.register(recording_ctx)
