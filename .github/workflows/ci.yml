@@ -4,18 +4,33 @@ on:
   push:
     branches: [main]
   pull_request:
+  # hermes-drift.yml runs this same job against moving Hermes versions.
+  workflow_call:
+    inputs:
+      hermes:
+        description: JSON list of {name, ref} Hermes Agent commits to test against
+        type: string
+        required: true
 
 permissions:
   contents: read
 
-env:
-  # The Hermes Agent commit tuneup is tested against. Keep in step with
-  # requires_hermes in plugin.yaml.
-  HERMES_REF: ca4360692055bdb4df3a695c164646e528891da8
-
 jobs:
   test:
+    name: test (Hermes ${{ matrix.hermes.name }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Pinned, so a pull request never fails because Hermes moved: the oldest release in
+        # requires_hermes (plugin.yaml), the latest release, and a later commit in which Hermes
+        # changed how it works out the trigger.
+        hermes: >-
+          ${{ fromJSON(inputs.hermes || '[
+            {"name": "v0.23.0", "ref": "2bd378ed1b8d6bf2192cb26e0a55ff3091e6bd19"},
+            {"name": "v1.1.2", "ref": "d8778557d325ba4ad5c7da02ec9717c7e7b72e66"},
+            {"name": "2026-12-31", "ref": "3bdb73b19511b20f32e4bbb54243b51940b2185f"}
+          ]') }}
     steps:
       # The plugin and Hermes sit side by side, so validating the plugin
       # never scans the Hermes tree.
@@ -25,14 +40,14 @@ jobs:
           path: plugin
 
       # Hermes refuses wheel and sdist builds, so it cannot be pip-installed
-      # from git. Set it up the way its own CI does: a checkout of the pinned
-      # commit and `uv sync --locked`, with the dev group for pytest. The
-      # tests also read fixtures with PyYAML, which Hermes does not ship.
-      - name: Check out Hermes Agent at the pinned commit
+      # from git. Set it up the way its own CI does: a checkout of the commit
+      # and `uv sync --locked`, with the dev group for pytest. The tests also
+      # read fixtures with PyYAML, which Hermes does not ship.
+      - name: Check out Hermes Agent
         uses: actions/checkout@v4
         with:
           repository: NousResearch/hermes-agent
-          ref: ${{ env.HERMES_REF }}
+          ref: ${{ matrix.hermes.ref }}
           path: hermes-agent
 
       - name: Install uv
@@ -40,11 +55,16 @@ jobs:
         with:
           version: "0.12.13"
 
+      # Downloads can fail for reasons that say nothing about tuneup, so this
+      # step alone gets a second try.
       - name: Install Hermes Agent
         working-directory: hermes-agent
         run: |
-          uv sync --locked --python 3.14 --group dev
-          uv pip install --python .venv/bin/python pyyaml==6.0.3
+          install() {
+            uv sync --locked --python 3.14 --group dev &&
+              uv pip install --python .venv/bin/python pyyaml==6.0.3
+          }
+          install || install
 
       # Without a TMPDIR of its own, Hermes points temp files at
       # ~/.hermes/cache/scratch, and the suite refuses to run inside a Hermes

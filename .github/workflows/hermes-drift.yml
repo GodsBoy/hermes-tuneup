@@ -1,0 +1,35 @@
+name: hermes-drift
+
+# Runs the suite against the Hermes people will get next, so a change that breaks tuneup shows up
+# here before users see it. It never runs on a pull request, so it never blocks one.
+on:
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      hermes: ${{ steps.pick.outputs.hermes }}
+    steps:
+      - name: Find the newest Hermes commit and release
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HERMES: repos/NousResearch/hermes-agent
+        run: |
+          main=$(gh api "$HERMES/commits/main" --jq .sha)
+          tag=$(gh api "$HERMES/releases/latest" --jq .tag_name)
+          release=$(gh api "$HERMES/commits/$tag" --jq .sha)
+          jq -nc --arg main "$main" --arg tag "$tag" --arg release "$release" \
+            '[{name: "main", ref: $main}, {name: $tag, ref: $release}]' | sed 's/^/hermes=/' >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: resolve
+    uses: ./.github/workflows/ci.yml
+    with:
+      hermes: ${{ needs.resolve.outputs.hermes }}
