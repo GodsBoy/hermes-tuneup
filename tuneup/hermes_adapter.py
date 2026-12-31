@@ -377,16 +377,91 @@ def compression_settings(config: dict, model: str, provider: str) -> SimpleNames
         raise Unresolved(f"Hermes rejected the compression settings: {type(exc).__name__}") from None
 
 
-def preview_trigger(config: dict, model: str, provider: str, window: int) -> TriggerPreview:
-    """The compaction trigger Hermes would install for this route and window."""
-    _require()
+def _custom_endpoint(config: dict, provider: str) -> tuple[str, str]:
+    """(base URL, API mode) of a provider the user defines in config.yaml, or empty strings."""
+    from hermes_cli.providers import resolve_custom_provider, resolve_user_provider
+
+    providers = _section(config, "providers")
+    found = resolve_user_provider(provider.removeprefix("custom:"), providers)
+    if found is not None:
+        entry = providers.get(found.id)
+    else:
+        entries = [e for e in config.get("custom_providers") or [] if isinstance(e, dict)]
+        found = resolve_custom_provider(provider, entries)
+        if found is None:
+            return "", ""
+        entry = next((e for e in entries if found.base_url in (e.get("base_url"), e.get("url"), e.get("api"))), {})
+    return found.base_url, str(entry.get("api_mode") or entry.get("transport") or "")
+
+
+def _endpoint(config: dict, provider: str, pinned: dict | None) -> tuple[str, str]:
+    """(base URL, configured API mode) of a route: its own pin, the main model's, or the provider's default."""
+    main = _section(config, "model")
+    if not (pinned or {}).get("base_url") and runtime_identity("", str(main.get("provider") or ""))[1] == provider:
+        pinned = {**main, **{k: v for k, v in (pinned or {}).items() if v}}
+    base_url, api_mode = (str((pinned or {}).get(k) or "").strip() for k in ("base_url", "api_mode"))
+    if not base_url:
+        base_url, custom_mode = _custom_endpoint(config, provider)
+        api_mode = api_mode or custom_mode
+    if not base_url:
+        from hermes_cli.auth import PROVIDER_REGISTRY
+        from providers import get_provider_profile
+
+        base_url = getattr(get_provider_profile(provider), "base_url", "") or getattr(
+            PROVIDER_REGISTRY.get(provider), "inference_base_url", ""
+        )
+    return base_url or "", api_mode
+
+
+def _output_reservation(config: dict, model: str, provider: str, pinned: dict | None = None) -> int | None:
+    """The output tokens Hermes keeps free on this route, which lowers the trigger.
+
+    Newer Hermes versions decide it from how the route connects, for example from the Messages API's
+    output ceiling on a Claude route, so the stand-in agent must name a base URL and an API mode. Both
+    come from config and from what Hermes ships: no key is read and no catalogue is downloaded.
+    """
     from agent.agent_init import _compressor_max_tokens
+
+    model, provider = runtime_identity(model, provider)
+    decided_by_wire = _lookup("agent.compaction.output_reservation", "route_output_reservation") is not None
+    if decided_by_wire and provider == "moa":
+        # Hermes would resolve the aggregator's API key here, so ask for the aggregator's route instead.
+        aggregator = _moa_aggregator(config, model)
+        return _output_reservation(config, *aggregator) if aggregator else None
+    base_url, api_mode = _endpoint(config, provider, pinned)
+    if decided_by_wire:
+        from agent.models_dev import cached_catalog_only
+        from hermes_cli.runtime_provider import _api_key_provider_api_mode
+
+        with cached_catalog_only():
+            api_mode = _api_key_provider_api_mode(
+                provider, {"provider": provider, "api_mode": api_mode}, "", base_url, model, opencode_by_model=True
+            )
+    agent = SimpleNamespace(
+        model=model,
+        provider=provider,
+        api_mode=api_mode,
+        base_url=base_url,
+        max_tokens=None,
+        request_overrides={},
+        _max_tokens_param=lambda value: {"max_tokens": value},
+    )
+    return _compressor_max_tokens(agent)
+
+
+def preview_trigger(
+    config: dict, model: str, provider: str, window: int, endpoint: dict | None = None
+) -> TriggerPreview:
+    """The compaction trigger Hermes would install for this route and window.
+
+    `endpoint` holds the base_url and api_mode a fallback or subagent route sets for itself.
+    """
+    _require()
     from agent.context_compressor import ContextCompressor
 
     provider = provider or ""
     cs = compression_settings(config, model, provider)
-    agent = SimpleNamespace(model=model, provider=provider, api_mode="", base_url="", max_tokens=None)
-    reservation = _compressor_max_tokens(agent)
+    reservation = _output_reservation(config, model, provider, endpoint)
     compressor = ContextCompressor(
         model=model,
         threshold_percent=cs.threshold,
@@ -397,7 +472,12 @@ def preview_trigger(config: dict, model: str, provider: str, window: int) -> Tri
         quiet_mode=True,
         custom_providers=config.get("custom_providers") if isinstance(config.get("custom_providers"), list) else None,
     )
-    base, effective, tokens = compressor._derive_trigger(model, window, provider)
+    # Hermes passes the reservation to this method since 29 December 2026; before that the method read it
+    # from the compressor. Both ways it is the value the compressor was built with.
+    takes_reserve = "reserve" in inspect.signature(compressor._derive_trigger).parameters
+    base, effective, tokens = compressor._derive_trigger(
+        model, window, provider, *((compressor.max_tokens,) if takes_reserve else ())
+    )
     ratio = compressor._compute_threshold_tokens(window, effective, compressor.max_tokens)
     ranked = [(rule_rank(k, model, provider), k) for k in cs.model_thresholds]
     best = max(((r, k) for r, k in ranked if r is not None), default=None)

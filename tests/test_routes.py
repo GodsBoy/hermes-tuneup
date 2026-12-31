@@ -42,7 +42,7 @@ def test_main_fallbacks_and_inheriting_delegation_are_all_listed():
     assert [(r.provider, r.model) for r in found["delegation"]] == [("anthropic", "claude-opus-5-5")]
 
 
-def test_main_route_trigger_and_explain_line():
+def test_main_route_trigger_and_explain_line(no_output_reservation):
     cfg = _cfg("model: {default: claude-opus-5-5, provider: anthropic}\ncompression: {threshold: 0.5}\n")
     main = _by_role(routes.build_routes(cfg))["main"][0]
     assert main.window == 1_000_000
@@ -51,7 +51,7 @@ def test_main_route_trigger_and_explain_line():
     assert main.explain == "compacts at about 500K tokens (50% of a 1M window)"
 
 
-def test_delegation_cap_lowers_the_delegation_trigger_only():
+def test_delegation_cap_lowers_the_delegation_trigger_only(no_output_reservation):
     cfg = _cfg(
         """
         model: {default: claude-opus-5-5, provider: anthropic}
@@ -64,7 +64,7 @@ def test_delegation_cap_lowers_the_delegation_trigger_only():
     assert found["main"][0].trigger == 500_000
 
 
-def test_explicit_cap_is_named_in_the_explanation():
+def test_explicit_cap_is_named_in_the_explanation(no_output_reservation):
     cfg = _cfg(
         "model: {default: claude-opus-5-5, provider: anthropic}\ncompression: {threshold: 0.5, threshold_tokens: 256000}\n"
     )
@@ -79,7 +79,7 @@ def test_smaller_summariser_lowers_the_main_trigger():
         """
         model: {default: claude-opus-5-5, provider: anthropic}
         compression: {threshold: 0.5}
-        auxiliary: {compression: {provider: openai-codex, model: gpt-6.1-sol}}
+        auxiliary: {compression: {provider: openai-codex, model: gpt-6-sol}}
         """
     )
     found = _by_role(routes.build_routes(cfg))
@@ -88,6 +88,20 @@ def test_smaller_summariser_lowers_the_main_trigger():
     assert main.trigger == 272_000
     assert main.factors["summariser_ceiling"] == 272_000
     assert "summariser" in main.explain
+
+
+def test_tokens_kept_free_for_the_reply_are_named_in_the_explanation(monkeypatch):
+    monkeypatch.setattr(routes.adapter, "_output_reservation", lambda *args, **kwargs: 128_000)
+    main = _by_role(routes.build_routes(_cfg("model: {default: claude-opus-5-5, provider: anthropic}\n")))["main"][0]
+    assert main.trigger == 436_000
+    assert main.explain == "compacts at about 436K tokens (44% of a 1M window): 128K kept free for the reply"
+
+
+def test_a_cap_leaves_out_the_tokens_kept_free_for_the_reply(monkeypatch):
+    """The cap decided the trigger, so the reservation is not a reason for it."""
+    monkeypatch.setattr(routes.adapter, "_output_reservation", lambda *args, **kwargs: 128_000)
+    cfg = _cfg("model: {default: claude-opus-5-5, provider: anthropic}\ncompression: {threshold_tokens: 256000}\n")
+    assert "kept free" not in _by_role(routes.build_routes(cfg))["main"][0].explain
 
 
 def test_auto_summariser_follows_the_main_route():
@@ -121,7 +135,7 @@ compression:
 """
 
 
-def test_a_declared_model_is_a_labelled_route_with_hermes_trigger():
+def test_a_declared_model_is_a_labelled_route_with_hermes_trigger(no_output_reservation):
     found = routes.build_routes(_cfg(CODEX_MAIN), [("declared", "claude-opus-5-5", "anthropic")])
     declared = _by_role(found)["declared"][0]
     assert (declared.model, declared.provider, declared.status) == ("claude-opus-5-5", "anthropic", "resolved")

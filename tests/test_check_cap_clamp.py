@@ -1,8 +1,12 @@
 """An explicit threshold_tokens that pulls the trigger below the ratio trigger."""
 
+import pytest
+
 from checkutil import run_check
 from tuneup import models
 from tuneup.checks.cap_clamp import check
+
+pytestmark = pytest.mark.usefixtures("no_output_reservation")
 
 
 def test_covers_ae2_a_256k_cap_on_a_1m_window_is_low_and_reports_both_numbers(make_profile):

@@ -1,8 +1,12 @@
 """A summariser too small for the trigger it must summarise."""
 
+import pytest
+
 from checkutil import run_check
 from tuneup import models
 from tuneup.checks.summariser import check
+
+pytestmark = pytest.mark.usefixtures("no_output_reservation")
 
 
 def test_covers_ae3_a_smaller_summariser_lowers_the_live_trigger(make_profile):
@@ -12,7 +16,7 @@ def test_covers_ae3_a_smaller_summariser_lowers_the_live_trigger(make_profile):
         """
         model: {default: claude-opus-5-5, provider: anthropic}
         compression: {threshold: 0.5}
-        auxiliary: {compression: {provider: openai-codex, model: gpt-6.1-sol, timeout: 120}}
+        auxiliary: {compression: {provider: openai-codex, model: gpt-6-sol, timeout: 120}}
         """,
     )
     assert len(found) == 1
@@ -67,7 +71,7 @@ def test_a_summariser_that_lowers_only_a_route_you_switch_to_is_reported(make_pr
         """
         model: {default: claude-haiku-4-5, provider: anthropic}
         compression: {threshold: 0.5}
-        auxiliary: {compression: {provider: openai-codex, model: gpt-6.1-sol}}
+        auxiliary: {compression: {provider: openai-codex, model: gpt-6-sol}}
         """,
     )
     [f] = found

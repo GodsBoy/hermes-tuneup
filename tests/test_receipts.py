@@ -8,6 +8,8 @@ import pytest
 
 from tuneup import commands, receipts, report
 
+pytestmark = pytest.mark.usefixtures("no_output_reservation")
+
 CFG = "model: {default: claude-opus-5-5, provider: anthropic}\ncompression: {threshold: 0.5}\n"
 
 

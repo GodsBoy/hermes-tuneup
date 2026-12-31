@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import socket
 from pathlib import Path
@@ -47,9 +48,10 @@ def _hosts(attempts) -> set[str]:
     return found
 
 
-def _hermes_trigger(config: dict, model: str, provider: str, window: int) -> int:
-    """Build the compressor exactly the way Hermes builds a session's, then preview."""
-    from agent.agent_init import _compressor_max_tokens, _parse_compression_config
+def _hermes_trigger(config: dict, model: str, provider: str, window: int, reservation: int | None) -> int:
+    """Build the compressor the way Hermes builds a session's, then preview. test_session_parity.py
+    checks the reservation itself against a real session."""
+    from agent.agent_init import _parse_compression_config
     from agent.context_compressor import ContextCompressor
 
     agent = SimpleNamespace(model=model, provider=provider, api_mode="", base_url="", max_tokens=None)
@@ -58,12 +60,15 @@ def _hermes_trigger(config: dict, model: str, provider: str, window: int) -> int
         model=model,
         threshold_percent=cs.threshold,
         provider=provider,
-        max_tokens=_compressor_max_tokens(agent),
+        max_tokens=reservation,
         model_thresholds=cs.model_thresholds,
         threshold_tokens_cap=cs.threshold_tokens,
         quiet_mode=True,
     )
-    return compressor.preview_threshold_tokens(model, window, provider)
+    # Since 29 December 2026 the preview takes the reservation as an argument.
+    takes_reservation = "output_reservation" in inspect.signature(compressor.preview_threshold_tokens).parameters
+    reservation = (compressor.max_tokens,) if takes_reservation else ()
+    return compressor.preview_threshold_tokens(model, window, provider, *reservation)
 
 
 def test_two_profiles_in_one_process_return_their_own_values(make_profile):
@@ -270,7 +275,28 @@ def test_config_pin_wins_and_is_reported_as_the_source(no_network):
 def test_trigger_parity_with_hermes(compression, model, provider, window):
     config = {"compression": compression}
     preview = adapter.preview_trigger(config, model, provider, window)
-    assert preview.tokens == _hermes_trigger(config, model, provider, window)
+    assert preview.tokens == _hermes_trigger(config, model, provider, window, preview.output_reservation)
+
+
+@pytest.mark.parametrize("takes_reserve", [False, True])
+def test_the_reservation_reaches_hermes_with_either_method_signature(monkeypatch, takes_reserve):
+    from agent.context_compressor import ContextCompressor
+
+    received = []
+
+    def old(self, model, context_length, provider):
+        received.append(self.max_tokens)
+        return 0.5, 0.5, 400_000
+
+    def new(self, model, context_length, provider, reserve):
+        received.append(reserve)
+        return 0.5, 0.5, 400_000
+
+    monkeypatch.setattr(ContextCompressor, "_derive_trigger", new if takes_reserve else old)
+    monkeypatch.setattr(adapter, "_output_reservation", lambda *a, **k: 64_000)
+    preview = adapter.preview_trigger({"compression": {"threshold": 0.5}}, "claude-opus-5-5", "anthropic", 1_000_000)
+    assert received == [64_000]
+    assert (preview.tokens, preview.output_reservation) == (400_000, 64_000)
 
 
 def test_explicit_cap_is_reported_as_a_factor():

@@ -13,7 +13,7 @@ SECRETS = ("hunter2pass", "plainsecretvalue99", "pw@relay", "cookiesecret42", "c
 FLOW = """
 model: {default: claude-opus-5-5, provider: anthropic}
 compression: {threshold: 0.5}
-auxiliary: {compression: {provider: openai-codex, model: gpt-6.1-sol, api_key: hunter2pass, base_url: 'https://user:pw@relay.test/v1'}}
+auxiliary: {compression: {provider: openai-codex, model: gpt-6-sol, api_key: hunter2pass, base_url: 'https://user:pw@relay.test/v1'}}
 providers: {x: {api_key: plainsecretvalue99, name: x}}
 """
 
@@ -27,7 +27,7 @@ auxiliary:
   compression:
     provider: openai-codex
     session_cookie: cookiesecret42
-    model: gpt-6.1-sol
+    model: gpt-6-sol
     credential_file: credsecret42
     api_key: blocksecret42
 """

@@ -49,7 +49,7 @@ def test_secrets_inside_a_finding_proposed_change_are_redacted(make_profile):
         """
         model: {default: claude-opus-5-5, provider: anthropic}
         auxiliary:
-          compression: {provider: openai-codex, model: gpt-6.1-sol, api_key: sk-aux-secret-111, base_url: "https://u:p@aux.example/v1"}
+          compression: {provider: openai-codex, model: gpt-6-sol, api_key: sk-aux-secret-111, base_url: "https://u:p@aux.example/v1"}
         """,
     )
     rep = report.build_report(active="default")
