@@ -10,7 +10,7 @@
 <p align="center">
   <a href="https://github.com/GodsBoy/hermes-tuneup/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/GodsBoy/hermes-tuneup/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=0B0C0E" alt="CI"></a>
   <a href="https://github.com/NousResearch/hermes-agent"><img src="https://img.shields.io/badge/Hermes_Agent-plugin-FFDE1A?style=for-the-badge&labelColor=0B0C0E" alt="Hermes Agent plugin"></a>
-  <img src="https://img.shields.io/badge/version-0.1.1-E5DEC9?style=for-the-badge&labelColor=0B0C0E" alt="Version 0.1.1">
+  <img src="https://img.shields.io/badge/version-0.1.2-E5DEC9?style=for-the-badge&labelColor=0B0C0E" alt="Version 0.1.2">
   <img src="https://img.shields.io/badge/writes-only_when_you_confirm-1F3FD6?style=for-the-badge&labelColor=0B0C0E" alt="Writes only when you confirm">
   <img src="https://img.shields.io/badge/credentials-none_needed-1F3FD6?style=for-the-badge&labelColor=0B0C0E" alt="No credentials needed">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-MIT-E62B28?style=for-the-badge&labelColor=0B0C0E" alt="MIT licence"></a>
@@ -96,7 +96,7 @@ Restart the gateway after either command (`hermes gateway restart`) so running s
 
 Run these in a profile where tuneup is enabled. To pick that profile, put Hermes' own `-p NAME` before `tuneup`, for example `hermes -p work tuneup check`. Hermes reads `-p` and `--profile` anywhere on the command line as its own switch, which is why tuneup's options use other names. The fix commands tuneup prints in a terminal are terminal commands that already include the right `-p`, for example `hermes -p work tuneup fix 3e22cf`; in chat, this profile's findings show `/tuneup fix <code>`.
 
-`hermes tuneup check` exits 0 when everything is clean, 1 when there is a high-severity finding, and 2 when a profile or route could not be resolved, so it can run after `hermes update` or in CI.
+`hermes tuneup check` exits 0 when everything is clean, 1 when there is a high-severity finding, and 2 when a profile, route or check could not be resolved, so it can run after `hermes update` or in CI.
 
 **In Hermes Desktop**, the tuneup pane shows a card per profile with its real triggers, findings and copyable fix commands. It is read-only.
 
@@ -130,13 +130,15 @@ hermes -p work tuneup models add anthropic:claude-opus-5-5
 and `hermes -p work tuneup check` prices it as a route of its own, and the rule is no longer reported:
 
 ```text
-tuneup: profile work, gpt-6.1-sol on openai-codex compacts at about 231K tokens (85% of a 272K window)
-  delegation: gpt-6.1-sol on openai-codex compacts at about 231K tokens (85% of a 272K window)
+tuneup: profile work, gpt-6.1-sol on openai-codex compacts at about 425K tokens (85% of a 500K window)
+  delegation: gpt-6.1-sol on openai-codex compacts at about 425K tokens (85% of a 500K window)
   you switch to: claude-opus-5-5 on anthropic compacts at about 800K tokens (80% of a 1M window): rule 'anthropic:claude-opus' sets 80%
   No findings.
 ```
 
-**Profile-wide or per model.** `threshold`, `threshold_tokens`, `proactive_prune_tokens` and the summariser (`auxiliary.compression`) apply to every model the profile runs, so each gives at most one finding, however many routes it affects, and names the route it affects. `model_thresholds` and `agent.reasoning_overrides` choose a value per model, and each model brings its own context window, so the same settings can compact one model at 231K and another at 800K.
+The numbers follow your Hermes version. Hermes builds after v1.1.2 also keep room for the reply on some routes, which lowers the trigger; tuneup then adds the reason, for example `128K kept free for the reply`.
+
+**Profile-wide or per model.** `threshold`, `threshold_tokens`, `proactive_prune_tokens` and the summariser (`auxiliary.compression`) apply to every model the profile runs, so each gives at most one finding, however many routes it affects, and names the route it affects. `model_thresholds` and `agent.reasoning_overrides` choose a value per model, and each model brings its own context window, so the same settings can compact one model at 425K and another at 800K.
 
 **Fixes are judged against every model tuneup knows.** A finding and its fix are checked against the configured routes, the models you declared and the models seen in recent sessions, so a fix never tells you to remove a rule one of them needs. A model you switch to rarely, and have not declared, is the one gap: when a rule is reported as never applying, the finding tells you how to declare the model it is for.
 
@@ -174,11 +176,20 @@ The comparison uses the request size because that is what Hermes compacts on: th
 
 ## Disclosure
 
-Reads every Hermes profile's `config.yaml`, read-only, through Hermes' own loader on a temporary copy. Writes a profile's `config.yaml` only when you confirm a fix, after saving a backup under that profile's `backups/config`. Keeps the models you declare, and, when you turn receipts on, compaction, cache and model-use metadata (never message content), in its own `plugin-data` folder. Imports undocumented Hermes resolver modules from one adapter file, so `hermes plugins validate` shows catalogue rule 9 warnings. Needs no credentials and never sends any: it gives Hermes no key and no base URL. Makes no network calls of its own. For OpenRouter and Nous routes, and for a route with no provider, Hermes' window lookup may fetch OpenRouter's public model list (`openrouter.ai`); for Novita routes, Novita's (`api.novita.ai`). Runs no shell commands or background processes.
+Reads every Hermes profile's `config.yaml`, read-only, through Hermes' own loader on a temporary copy. Writes a profile's `config.yaml` only when you confirm a fix, after saving a backup under that profile's `backups/config`. Keeps the models you declare, and, when you turn receipts on, compaction, cache and model-use metadata (never message content), in its own `plugin-data` folder. Imports undocumented Hermes resolver modules from one adapter file, so `hermes plugins validate` shows catalogue rule 9 warnings. Needs no credentials and never sends any: it gives Hermes no key, and gives its window lookup no base URL. Makes no network calls of its own. For OpenRouter and Nous routes, and for a route with no provider, Hermes' window lookup may fetch OpenRouter's public model list (`openrouter.ai`); for Novita routes, Novita's (`api.novita.ai`). Runs no shell commands or background processes.
 
 ## Why `hermes plugins validate` warns
 
-Hermes' plugin API does not expose the compaction resolver, the window lookup or the profile list yet. tuneup's verdicts must match what Hermes really does, so it calls those functions directly rather than re-implementing the maths, and every such import lives in `tuneup/hermes_adapter.py`. If an entry point moves in a future Hermes release, tuneup reports the affected routes as unresolved, with the Hermes version, instead of guessing a number. [docs/upstream-compaction-preview-seam.md](docs/upstream-compaction-preview-seam.md) proposes the small public seam that would remove these warnings.
+Hermes' plugin API does not expose the compaction resolver, the window lookup or the profile list yet. tuneup's verdicts must match what Hermes really does, so it calls those functions directly rather than re-implementing the maths, and every such import lives in `tuneup/hermes_adapter.py`. If one of them moves or takes different arguments in a future Hermes release, only the routes and checks that need it are reported as unresolved, with its name and the Hermes version, instead of a guessed number. Everything else still reports. [docs/upstream-compaction-preview-seam.md](docs/upstream-compaction-preview-seam.md) proposes the small public seam that would remove these warnings.
+
+## Release notes
+
+**0.1.2**
+
+- Works with Hermes builds made after 29 December 2026, where 0.1.1 could not price any route.
+- Matches the room those builds keep free for the reply on Claude and some other routes, and says so next to the trigger.
+- A Hermes change tuneup does not know yet now affects only the routes and checks that need it. Every surface names what could not be read, and `hermes tuneup check` exits 2.
+- A subagent route whose cap cannot be read is reported as unresolved, not priced as if it had no cap.
 
 ## Development
 
