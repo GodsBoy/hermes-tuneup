@@ -7,6 +7,11 @@ from .routes import SWITCHED_ROLES
 from .severity import severity_counts, severity_rank
 
 
+def no_profiles(rep: dict) -> str:
+    """The whole answer when a report holds no profile: why, if Hermes could not list them."""
+    return "\n".join(f"tuneup: {note}" for note in rep["notes"]) or "tuneup: no Hermes profiles found."
+
+
 def _active_entry(rep: dict) -> dict | None:
     return next((p for p in rep["profiles"] if p.get("active")), rep["profiles"][0] if rep["profiles"] else None)
 
@@ -63,12 +68,14 @@ def render_active(rep: dict, cap: int | None = None) -> str:
     """
     entry = _active_entry(rep)
     if entry is None:
-        return "tuneup: no Hermes profiles found."
+        return no_profiles(rep)
     findings = sorted(entry.get("findings", []), key=lambda f: severity_rank(f["severity"]))
     tail = fleet_line(rep)
     switched = _switched_lines(entry)
     receipts = f"Receipts: {entry['receipts']['text']}" if entry.get("receipts") else ""
-    blocks = [finding_block(f) for f in findings] or ["No findings: this profile's compaction settings look right."]
+    blocks = [finding_block(f) for f in findings]
+    if not blocks and not rep["notes"]:
+        blocks = ["No findings: this profile's compaction settings look right."]
 
     def assemble(lines: list[str], kept: list[str], dropped: int) -> str:
         parts = [header(entry), *lines]
@@ -80,7 +87,7 @@ def render_active(rep: dict, cap: int | None = None) -> str:
         parts += kept
         if dropped:
             parts.append(f"{dropped} more, run {hermes_command(rep['active_profile'], 'tuneup check')}")
-        parts.append(tail)
+        parts += [*rep["notes"], tail]
         return "\n".join(parts)
 
     lines = list(switched)
@@ -100,6 +107,8 @@ def render_active(rep: dict, cap: int | None = None) -> str:
 
 def render_fleet(rep: dict) -> str:
     """Every profile in full: routes, then findings, for the terminal."""
+    if not rep["profiles"]:
+        return no_profiles(rep)
     out: list[str] = []
     for entry in rep["profiles"]:
         out.append(header(entry))
@@ -112,7 +121,7 @@ def render_fleet(rep: dict) -> str:
         if entry["status"] == "ok" and not entry.get("findings"):
             out.append("  No findings.")
         out.append("")
-    out.append(fleet_line(rep))
+    out += [*rep["notes"], fleet_line(rep)]
     return "\n".join(out)
 
 
@@ -122,4 +131,4 @@ def render_receipts(rep: dict) -> str:
     for entry in rep["profiles"]:
         text = (entry.get("receipts") or {}).get("text") or entry.get("note") or entry["status"]
         lines.append(f"{entry['name']}: {text}")
-    return "\n".join(lines) or "tuneup: no Hermes profiles found."
+    return "\n".join(lines) or no_profiles(rep)

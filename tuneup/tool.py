@@ -79,6 +79,8 @@ def _shape(rep: dict, scope: str, include: set[str]) -> dict:
         "active_profile": rep["active_profile"],
         "profiles": entries,
         "truncated": False,
+        # A few are enough to say what is missing; one per profile could crowd out the profiles.
+        **({"notes": rep["notes"][:5]} if rep["notes"] else {}),
     }
     while len(json.dumps(out).encode("utf-8")) > MAX_BYTES and len(out["profiles"]) > 1:
         non_active = [i for i, e in enumerate(out["profiles"]) if not e["active"]]
@@ -99,9 +101,9 @@ def handle(args: dict | None = None, **_kwargs) -> str:
         active = profiles.active_profile()
         if scope == "profile":
             name = str(args.get("profile") or "")
-            if profiles.find_profile(name) is None:
-                return json.dumps({"error": f"no profile named {name!r}", "read_only": True})
             rep = report.build_report(active=active, only=name)
+            if not rep["profiles"] and not rep["notes"]:
+                return json.dumps({"error": f"no profile named {name!r}", "read_only": True})
         elif scope == "all":
             rep = report.build_report(active=active)
         else:

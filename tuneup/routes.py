@@ -97,7 +97,10 @@ def _summariser_route(config: dict) -> Route | None:
             window = adapter.Window(int(aux["context_length"]), "config", False)
         else:
             window = adapter.resolve_window(config, model, provider, main_route=False)
-    except (adapter.Unresolved, TypeError, ValueError) as exc:
+    except (TypeError, ValueError):
+        note = "auxiliary.compression.context_length is not a whole number"
+        return Route("summariser", model, provider, status="unresolved", note=note)
+    except adapter.Unresolved as exc:
         return Route("summariser", model, provider, status="unresolved", note=str(exc))
     return Route(
         "summariser",
@@ -208,14 +211,13 @@ def build_routes(config: dict, switched=()) -> list[Route]:
     child_model = str(delegation.get("model") or "") or main_model
     child_provider = str(delegation.get("provider") or "") or main_provider
     try:
-        child_cap = adapter.delegation_cap(delegation.get("compression_threshold_tokens"))
-    except adapter.Unresolved:
-        child_cap = None
-    found.append(
-        _route(
-            "delegation", child_model, child_provider, config, ceiling=ceiling, extra_cap=child_cap, endpoint=delegation
+        cap = adapter.delegation_cap(delegation.get("compression_threshold_tokens"))
+        child = _route(
+            "delegation", child_model, child_provider, config, ceiling=ceiling, extra_cap=cap, endpoint=delegation
         )
-    )
+    except adapter.Unresolved as exc:
+        child = Route("delegation", child_model, child_provider, status="unresolved", note=str(exc))
+    found.append(child)
     # A switched model is skipped when a route built so far already runs it, compared as Hermes runs
     # both, so a seen model already declared is added once. Only an exact match counts: a configured
     # route with no provider (or "auto") is not the same route as a model seen on a named provider,

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from . import confirm, fixes, profiles, render_text, report
+from . import hermes_adapter as adapter
 from . import models as models_mod
 
 EXIT_CLEAN, EXIT_HIGH, EXIT_UNRESOLVED = 0, 1, 2
@@ -48,7 +49,7 @@ def exit_code(rep: dict) -> int:
     unresolved = any(p["status"] != "ok" for p in rep["profiles"]) or any(
         r["status"] == "unresolved" for p in rep["profiles"] for r in p.get("routes", [])
     )
-    if unresolved or not rep["profiles"]:
+    if unresolved or rep["notes"] or not rep["profiles"]:
         return EXIT_UNRESOLVED
     if any(f["severity"] == "high" for p in rep["profiles"] for f in p.get("findings", [])):
         return EXIT_HIGH
@@ -56,7 +57,10 @@ def exit_code(rep: dict) -> int:
 
 
 def _unknown_profile(name: str | None) -> bool:
-    known = profiles.profile_names() if name else set()
+    try:
+        known = profiles.profile_names() if name else set()
+    except adapter.Unresolved:
+        return False  # the report itself says why no profile could be listed
     if name and name not in known:
         listed = ", ".join(sorted(known)) or "none found"
         print(f"tuneup: no profile named {name!r}. Profiles: {listed}")
@@ -106,7 +110,7 @@ def _report(args) -> int:
         print(json.dumps({p["name"]: p.get("receipts") for p in rep["profiles"]}, indent=2))
     else:
         print(render_text.render_receipts(rep))
-    return EXIT_CLEAN
+    return EXIT_UNRESOLVED if rep["notes"] else EXIT_CLEAN
 
 
 def _models(args) -> int:

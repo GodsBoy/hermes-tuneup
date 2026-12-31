@@ -34,6 +34,7 @@ router = APIRouter()
 @router.get("/report")
 def report(profile: str | None = None) -> dict:
     """The core report (already redacted), for every profile or one discovered profile."""
-    if profile is not None and profile not in _core("profiles").profile_names():
+    rep = _core("report").build_report(only=profile)
+    if profile is not None and not rep["profiles"] and not rep["notes"]:
         raise HTTPException(status_code=400, detail="unknown profile")
-    return _core("report").build_report(only=profile)
+    return rep

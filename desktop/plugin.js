@@ -142,6 +142,8 @@ function TuneupPane({ ctx }) {
   }
   const data = query.data
   const profiles = sortProfiles(data.profiles || [])
+  // What tuneup could not read at all, so an empty or clean pane is not mistaken for a clean report.
+  const notes = data.notes || []
   const stale = query.isError ? ' (refresh failed, showing the last report)' : ''
   return jsx(ScrollArea, {
     className: 'h-full',
@@ -157,7 +159,8 @@ function TuneupPane({ ctx }) {
         }),
         profiles.length
           ? profiles.map(p => jsx(ProfileCard, { profile: p }, p.name))
-          : jsx(EmptyState, { title: 'No Hermes profiles found' })
+          : !notes.length && jsx(EmptyState, { title: 'No Hermes profiles found' }),
+        ...notes.map(note => jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: note }, note))
       ]
     })
   })

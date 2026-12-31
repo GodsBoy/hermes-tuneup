@@ -47,6 +47,21 @@ def test_profile_parameter_is_validated(make_profile):
     assert client.get("/api/plugins/hermes-tuneup/report", params={"profile": "missing"}).status_code == 400
 
 
+def test_a_profile_list_hermes_cannot_give_is_explained_not_called_unknown(make_profile, monkeypatch):
+    import hermes_cli.profiles
+
+    make_profile("default", "model: {default: claude-opus-5-5, provider: anthropic}\n")
+
+    def _fail():
+        raise KeyError("changed")
+
+    monkeypatch.setattr(hermes_cli.profiles, "list_profile_names", _fail)
+    client, _ = _client()
+    response = client.get("/api/plugins/hermes-tuneup/report", params={"profile": "default"})
+    assert response.status_code == 200
+    assert "could not list the profiles" in response.json()["notes"][0]
+
+
 def test_router_has_no_write_routes():
     _, module = _client()
     methods = {m for route in module.router.routes for m in getattr(route, "methods", set())}

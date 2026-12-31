@@ -139,7 +139,10 @@ def prepare(code: str, profile: str | None, active: str) -> FixPlan:
     code = normalise_code(code)
     if adapter.is_managed():
         raise FixRefused("This Hermes config is managed by an administrator, so tuneup will not change it.")
-    snapshot, finding = _find(code, profile, active)
+    try:
+        snapshot, finding = _find(code, profile, active)
+    except adapter.Unresolved as exc:
+        raise FixRefused(f"{exc}. Nothing changed.") from None
     config_path = snapshot.path / "config.yaml"
     signature = _signature(config_path)
     before = config_path.read_text(encoding="utf-8") if config_path.exists() else ""

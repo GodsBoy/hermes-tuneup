@@ -327,15 +327,61 @@ def test_rule_rank_uses_hermes_semantics():
     assert adapter.rule_rank("claude-opus", "claude-opus-5-5", "anything") is not None
 
 
-def test_missing_entry_point_makes_the_adapter_unavailable(monkeypatch):
-    import agent.context_compressor as cc
+DERIVE = "agent.context_compressor.ContextCompressor._derive_trigger"
 
-    monkeypatch.delattr(cc, "resolve_model_threshold")
-    missing = adapter.missing_entry_points()
-    assert "agent.context_compressor.resolve_model_threshold" in missing
+
+def _preview():
+    return adapter.preview_trigger({"compression": {"threshold": 0.5}}, "claude-opus-5-5", "anthropic", 1_000_000)
+
+
+def test_this_hermes_provides_everything_tuneup_uses():
+    assert adapter.drift() == []
+
+
+def test_a_missing_name_stops_only_the_functions_that_use_it(make_profile, monkeypatch):
+    from agent.context_compressor import ContextCompressor
+
+    home = make_profile("default", "compression: {threshold: 0.6}\n")
+    monkeypatch.delattr(ContextCompressor, "_derive_trigger")
+    assert adapter.drift() == [DERIVE]
     with pytest.raises(adapter.Unresolved) as err:
-        adapter.preview_trigger({"compression": {}}, "claude-opus-5-5", "anthropic", 1_000_000)
-    assert adapter.hermes_version() in str(err.value)
+        _preview()
+    assert DERIVE in str(err.value) and adapter.hermes_version() in str(err.value)
+    assert [name for name, _ in adapter.discover_profiles()] == ["default"]
+    assert adapter.load_profile_config(home)["compression"]["threshold"] == 0.6
+    assert adapter.rule_rank("claude", "claude-opus-5-5", "anthropic") is not None
+
+
+def test_a_method_that_gained_a_required_argument_is_named(monkeypatch):
+    from agent.context_compressor import ContextCompressor
+
+    monkeypatch.setattr(ContextCompressor, "_derive_trigger", lambda self, model, window, provider, wire: (0.5, 0.5, 1))
+    assert adapter.drift() == [f"{DERIVE} (different arguments)"]
+    with pytest.raises(adapter.Unresolved, match="_derive_trigger"):
+        _preview()
+
+
+def test_a_method_that_gained_an_optional_argument_still_works(monkeypatch):
+    from agent.context_compressor import ContextCompressor
+
+    monkeypatch.setattr(
+        ContextCompressor, "_derive_trigger", lambda self, model, window, provider, wire=None: (0.5, 0.5, 500_000)
+    )
+    assert adapter.drift() == []
+    assert _preview().tokens == 500_000
+
+
+def test_an_unexpected_hermes_error_is_reported_by_type_only(monkeypatch):
+    from agent.context_compressor import ContextCompressor
+
+    def _fail(self, *args, **kwargs):
+        raise KeyError("sk-live-config-value")
+
+    monkeypatch.setattr(ContextCompressor, "_effective_threshold_cap", _fail)
+    with pytest.raises(adapter.Unresolved) as err:
+        _preview()
+    assert "KeyError" in str(err.value)
+    assert "sk-live" not in str(err.value)
 
 
 def test_invalid_yaml_is_unresolved_and_writes_nothing(make_profile):
