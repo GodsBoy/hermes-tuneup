@@ -45,6 +45,27 @@ def test_pane_renders_a_real_report(make_profile, tmp_path):
         assert finding["fix_command"] in out["text"]
 
 
+def test_pane_says_what_could_not_be_read(make_profile, tmp_path):
+    busy_fleet(make_profile, extra=1)
+    data = dict(report.build_report(), notes=["profile default: the dead_rules check did not run"])
+    assert "dead_rules check did not run" in _render(tmp_path, profile="default", data=data)["text"]
+    unlisted = dict(data, profiles=[], notes=["Hermes 9 could not list the profiles: KeyError"])
+    text = _render(tmp_path, profile="default", data=unlisted)["text"]
+    assert "could not list the profiles" in text and "No Hermes profiles found" not in text
+
+
+def test_pane_shows_a_route_it_could_not_price_instead_of_a_clean_card(make_profile, tmp_path):
+    make_profile("default", "model: {default: claude-opus-5-5, provider: anthropic}\n")
+    data = report.build_report()
+    clean = _render(tmp_path, profile="default", data=data)["text"]
+    assert "No findings" in clean and "could be checked" not in clean and "delegation" not in clean
+    [route] = [r for r in data["profiles"][0]["routes"] if r["role"] == "delegation"]
+    route.update(status="unresolved", note="Hermes 9 could not work out the trigger: KeyError", explain="")
+    text = _render(tmp_path, profile="default", data=data)["text"]
+    assert "No findings from what could be checked" in text
+    assert "delegation: claude-opus-5-5 on anthropic, unresolved: Hermes 9 could not" in text
+
+
 def test_pane_survives_an_unreadable_timestamp(make_profile, tmp_path):
     busy_fleet(make_profile, extra=1)
     data = dict(report.build_report(), generated_at="not a time")

@@ -95,10 +95,17 @@ def _redacted_diff(before: str, after: str) -> str:
     return "\n".join(lines) or "(no textual change)"
 
 
+def _no_such_code(skipped: report.Skipped) -> FixRefused:
+    """The code matched nothing; the finding may belong to a check that did not run, so say which."""
+    return FixRefused(" ".join([NO_SUCH_CODE, *report.skipped_notes(skipped)]))
+
+
 def _find_in_fleet(code: str, active: str) -> tuple[profiles.ProfileSnapshot, Finding]:
     """A code hashes its profile's name, so it names one profile. Two profiles sharing a code
     would be a hash collision, which is refused rather than guessed."""
-    matches = [(s, f) for s in profiles.read_fleet() for f in report.findings_for(s, active) if f.code == code]
+    skipped: report.Skipped = {}
+    fleet = profiles.read_fleet()
+    matches = [(s, f) for s in fleet for f in report.findings_for(s, active, skipped=skipped) if f.code == code]
     owners = sorted({snapshot.name for snapshot, _ in matches})
     if len(owners) > 1:
         raise FixRefused(
@@ -106,7 +113,7 @@ def _find_in_fleet(code: str, active: str) -> tuple[profiles.ProfileSnapshot, Fi
             "to change. Use /tuneup fix inside the profile you mean. Nothing changed."
         )
     if not matches:
-        raise FixRefused(NO_SUCH_CODE)
+        raise _no_such_code(skipped)
     return matches[0]
 
 
@@ -118,7 +125,8 @@ def _find(code: str, profile: str | None, active: str) -> tuple[profiles.Profile
         raise FixRefused(f"No profile named {profile!r}. Nothing changed.")
     if snapshot.status != "ok":
         raise FixRefused(f"Profile {profile} could not be read ({snapshot.note}). Nothing changed.")
-    for finding in report.findings_for(snapshot, active):
+    skipped: report.Skipped = {}
+    for finding in report.findings_for(snapshot, active, skipped=skipped):
         if finding.code == code:
             return snapshot, finding
     for other in profiles.read_fleet():
@@ -127,7 +135,7 @@ def _find(code: str, profile: str | None, active: str) -> tuple[profiles.Profile
             raise FixRefused(
                 f"That code belongs to profile {other.name}: run `{command}` in a terminal. Nothing changed."
             )
-    raise FixRefused(NO_SUCH_CODE)
+    raise _no_such_code(skipped)
 
 
 def prepare(code: str, profile: str | None, active: str) -> FixPlan:
@@ -136,7 +144,13 @@ def prepare(code: str, profile: str | None, active: str) -> FixPlan:
     `profile` keeps the lookup to one profile (the slash command); None searches the fleet
     (the terminal command, whose code alone names the profile).
     """
-    code = normalise_code(code)
+    try:
+        return _prepare(normalise_code(code), profile, active)
+    except adapter.Unresolved as exc:
+        raise FixRefused(f"{exc}. Nothing changed.") from None
+
+
+def _prepare(code: str, profile: str | None, active: str) -> FixPlan:
     if adapter.is_managed():
         raise FixRefused("This Hermes config is managed by an administrator, so tuneup will not change it.")
     snapshot, finding = _find(code, profile, active)
@@ -191,8 +205,9 @@ def apply(plan: FixPlan) -> FixResult:
         with adapter.profile_home(plan.profile_dir):
             adapter.write_value(plan.finding.key_path, plan.finding.proposed)
     except Exception as exc:
+        reason = str(exc) if isinstance(exc, adapter.Unresolved) else type(exc).__name__
         raise FixRefused(
-            f"tuneup could not write the change ({type(exc).__name__}). The original is untouched; "
+            f"tuneup could not write the change ({reason}). The original is untouched; "
             f"backup: {backup}."
         ) from None
     if original_mode is not None:

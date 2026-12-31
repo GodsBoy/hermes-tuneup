@@ -32,7 +32,7 @@ def test_messaging_cap_drops_whole_low_findings_and_keeps_the_high_one(make_prof
     assert all(code not in capped for code in dropped)
 
 
-def test_clean_profile_says_no_findings_and_still_shows_the_trigger(make_profile):
+def test_clean_profile_says_no_findings_and_still_shows_the_trigger(make_profile, no_output_reservation):
     make_profile("default", "model: {default: claude-opus-5-5, provider: anthropic}\n")
     text = render_text.render_active(report.build_report(active="default"))
     assert "compacts at about 500K" in text

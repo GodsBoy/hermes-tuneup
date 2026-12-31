@@ -13,7 +13,7 @@ Base every rule tuneup checks on Hermes' own documentation and behaviour, not on
 
 ## Ground rules
 
-- **Public API first.** Use Hermes' documented plugin API. The one exception is `tuneup/hermes_adapter.py`, which holds every import of a Hermes module the public API does not expose, so upstream drift shows up in one place and in `tests/test_adapter_contract.py`. No other module imports Hermes internals.
+- **Public API first.** Use Hermes' documented plugin API. The one exception is `tuneup/hermes_adapter.py`, which holds every import of a Hermes module the public API does not expose, so upstream drift shows up in one place and in `tests/test_adapter_contract.py`. List every name a function there uses in its `_asks_hermes` line, so a change to one name stops only the functions that need it. No other module imports Hermes internals.
 - **Hermes reads the config.** Read configuration through Hermes' own resolver, never by parsing YAML in tuneup, so a verdict matches what Hermes really does.
 - **No secrets in output.** Nothing tuneup prints, logs or stores may contain secrets, API keys or `.env` values.
 - **Read-only by default.** Only a fix the user confirms writes to a profile, through Hermes' config writer and after a backup. During development, never write to a real profile's `config.yaml`.
@@ -33,7 +33,9 @@ ruff check .
 hermes plugins validate . --install-deps
 ```
 
-Run pytest with the interpreter and dependencies your Hermes install uses, and with `TMPDIR` outside `~/.hermes`; see [Development](README.md#development) in the README for why. CI runs the tests and the plugin validation against a pinned Hermes checkout.
+Run pytest with the interpreter and dependencies your Hermes install uses, and with `TMPDIR` outside `~/.hermes`; see [Development](README.md#development) in the README for why. CI runs the tests and the plugin validation against three pinned Hermes commits: the oldest release tuneup supports, the latest release, and a later commit in which Hermes changed how it works out the trigger. When you raise `requires_hermes` or a new Hermes release comes out, update the list in `.github/workflows/ci.yml`.
+
+`hermes-drift` runs the same job every day against Hermes `main` and its latest release. It never runs on a pull request, so a red run there blocks nothing: it means Hermes changed something tuneup uses, and `tests/test_adapter_contract.py` or `tests/test_session_parity.py` usually names it. Start it by hand from the Actions tab after fixing one. GitHub pauses scheduled workflows in a repository with no activity for 60 days.
 
 ## Layout
 

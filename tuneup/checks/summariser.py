@@ -29,10 +29,7 @@ def check(snapshot, routes) -> list[Finding]:
     )
     current = raw_section(snapshot, "auxiliary", "compression")
     proposed = {**current, "provider": "auto", "model": ""}
-    try:
-        minimum = adapter.minimum_context_length()
-    except adapter.Unresolved:
-        minimum = 0
+    minimum = adapter.minimum_context_length()
     if summariser.window < minimum:
         severity = "high"
         summary = (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import socket
 from pathlib import Path
@@ -47,9 +48,10 @@ def _hosts(attempts) -> set[str]:
     return found
 
 
-def _hermes_trigger(config: dict, model: str, provider: str, window: int) -> int:
-    """Build the compressor exactly the way Hermes builds a session's, then preview."""
-    from agent.agent_init import _compressor_max_tokens, _parse_compression_config
+def _hermes_trigger(config: dict, model: str, provider: str, window: int, reservation: int | None) -> int:
+    """Build the compressor the way Hermes builds a session's, then preview. test_session_parity.py
+    checks the reservation itself against a real session."""
+    from agent.agent_init import _parse_compression_config
     from agent.context_compressor import ContextCompressor
 
     agent = SimpleNamespace(model=model, provider=provider, api_mode="", base_url="", max_tokens=None)
@@ -58,12 +60,15 @@ def _hermes_trigger(config: dict, model: str, provider: str, window: int) -> int
         model=model,
         threshold_percent=cs.threshold,
         provider=provider,
-        max_tokens=_compressor_max_tokens(agent),
+        max_tokens=reservation,
         model_thresholds=cs.model_thresholds,
         threshold_tokens_cap=cs.threshold_tokens,
         quiet_mode=True,
     )
-    return compressor.preview_threshold_tokens(model, window, provider)
+    # Since 29 December 2026 the preview takes the reservation as an argument.
+    takes_reservation = "output_reservation" in inspect.signature(compressor.preview_threshold_tokens).parameters
+    reservation = (compressor.max_tokens,) if takes_reservation else ()
+    return compressor.preview_threshold_tokens(model, window, provider, *reservation)
 
 
 def test_two_profiles_in_one_process_return_their_own_values(make_profile):
@@ -270,7 +275,28 @@ def test_config_pin_wins_and_is_reported_as_the_source(no_network):
 def test_trigger_parity_with_hermes(compression, model, provider, window):
     config = {"compression": compression}
     preview = adapter.preview_trigger(config, model, provider, window)
-    assert preview.tokens == _hermes_trigger(config, model, provider, window)
+    assert preview.tokens == _hermes_trigger(config, model, provider, window, preview.output_reservation)
+
+
+@pytest.mark.parametrize("takes_reserve", [False, True])
+def test_the_reservation_reaches_hermes_with_either_method_signature(monkeypatch, takes_reserve):
+    from agent.context_compressor import ContextCompressor
+
+    received = []
+
+    def old(self, model, context_length, provider):
+        received.append(self.max_tokens)
+        return 0.5, 0.5, 400_000
+
+    def new(self, model, context_length, provider, reserve):
+        received.append(reserve)
+        return 0.5, 0.5, 400_000
+
+    monkeypatch.setattr(ContextCompressor, "_derive_trigger", new if takes_reserve else old)
+    monkeypatch.setattr(adapter, "_output_reservation", lambda *a, **k: 64_000)
+    preview = adapter.preview_trigger({"compression": {"threshold": 0.5}}, "claude-opus-5-5", "anthropic", 1_000_000)
+    assert received == [64_000]
+    assert (preview.tokens, preview.output_reservation) == (400_000, 64_000)
 
 
 def test_explicit_cap_is_reported_as_a_factor():
@@ -301,15 +327,71 @@ def test_rule_rank_uses_hermes_semantics():
     assert adapter.rule_rank("claude-opus", "claude-opus-5-5", "anything") is not None
 
 
-def test_missing_entry_point_makes_the_adapter_unavailable(monkeypatch):
-    import agent.context_compressor as cc
+DERIVE = "agent.context_compressor.ContextCompressor._derive_trigger"
 
-    monkeypatch.delattr(cc, "resolve_model_threshold")
-    missing = adapter.missing_entry_points()
-    assert "agent.context_compressor.resolve_model_threshold" in missing
+
+def _preview():
+    return adapter.preview_trigger({"compression": {"threshold": 0.5}}, "claude-opus-5-5", "anthropic", 1_000_000)
+
+
+def test_this_hermes_provides_everything_tuneup_uses():
+    assert adapter.drift() == []
+
+
+def test_a_missing_name_stops_only_the_functions_that_use_it(make_profile, monkeypatch):
+    from agent.context_compressor import ContextCompressor
+
+    home = make_profile("default", "compression: {threshold: 0.6}\n")
+    monkeypatch.delattr(ContextCompressor, "_derive_trigger")
+    assert adapter.drift() == [DERIVE]
     with pytest.raises(adapter.Unresolved) as err:
-        adapter.preview_trigger({"compression": {}}, "claude-opus-5-5", "anthropic", 1_000_000)
-    assert adapter.hermes_version() in str(err.value)
+        _preview()
+    assert DERIVE in str(err.value) and adapter.hermes_version() in str(err.value)
+    assert [name for name, _ in adapter.discover_profiles()] == ["default"]
+    assert adapter.load_profile_config(home)["compression"]["threshold"] == 0.6
+    assert adapter.rule_rank("claude", "claude-opus-5-5", "anthropic") is not None
+
+
+def test_a_method_that_gained_a_required_argument_is_named(monkeypatch):
+    from agent.context_compressor import ContextCompressor
+
+    monkeypatch.setattr(ContextCompressor, "_derive_trigger", lambda self, model, window, provider, wire: (0.5, 0.5, 1))
+    assert adapter.drift() == [f"{DERIVE} (different arguments)"]
+    with pytest.raises(adapter.Unresolved, match="_derive_trigger"):
+        _preview()
+
+
+def test_a_method_that_gained_an_optional_argument_still_works(monkeypatch):
+    from agent.context_compressor import ContextCompressor
+
+    monkeypatch.setattr(
+        ContextCompressor, "_derive_trigger", lambda self, model, window, provider, wire=None: (0.5, 0.5, 500_000)
+    )
+    assert adapter.drift() == []
+    assert _preview().tokens == 500_000
+
+
+def test_names_only_newer_hermes_versions_need_are_checked_there(monkeypatch):
+    models_dev = pytest.importorskip("agent.models_dev")
+    if not hasattr(models_dev, "cached_catalog_only"):
+        pytest.skip("this Hermes does not decide the reservation by route")
+    monkeypatch.delattr(models_dev, "cached_catalog_only")
+    assert adapter.drift() == ["agent.models_dev.cached_catalog_only"]
+    with pytest.raises(adapter.Unresolved, match="cached_catalog_only"):
+        _preview()
+
+
+def test_an_unexpected_hermes_error_is_reported_by_type_only(monkeypatch):
+    from agent.context_compressor import ContextCompressor
+
+    def _fail(self, *args, **kwargs):
+        raise KeyError("sk-live-config-value")
+
+    monkeypatch.setattr(ContextCompressor, "_effective_threshold_cap", _fail)
+    with pytest.raises(adapter.Unresolved) as err:
+        _preview()
+    assert "KeyError" in str(err.value)
+    assert "sk-live" not in str(err.value)
 
 
 def test_invalid_yaml_is_unresolved_and_writes_nothing(make_profile):

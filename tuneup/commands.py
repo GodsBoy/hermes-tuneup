@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import confirm, fixes, profiles, render_text, report
+from . import hermes_adapter as adapter
 from . import models as models_mod
 
 MESSAGING_CAP = 3500
@@ -20,11 +21,19 @@ def _cap_for(platform: str) -> int | None:
 
 
 def _list_fixable(active: str) -> str:
-    snapshot = profiles.find_profile(active)
-    findings = report.findings_for(snapshot, active) if snapshot is not None else []
-    if not findings:
+    try:
+        snapshot = profiles.find_profile(active)
+    except adapter.Unresolved as exc:
+        return f"tuneup: {exc}"
+    if snapshot is not None and snapshot.status != "ok":
+        return f"tuneup: profile {active} could not be read ({snapshot.note})."
+    skipped: report.Skipped = {}
+    findings = report.findings_for(snapshot, active, skipped=skipped) if snapshot is not None else []
+    notes = report.skipped_notes(skipped)
+    if not findings and not notes:
         return "Nothing to fix on this profile."
-    return "Fixable findings:\n" + "\n".join(f"  {f.code}  [{f.severity.upper()}] {f.check}" for f in findings)
+    lines = [f"  {f.code}  [{f.severity.upper()}] {f.check}" for f in findings]
+    return "\n".join([*(["Fixable findings:", *lines] if lines else []), *notes])
 
 
 def _fix(code: str | None, ctx, platform: str, source) -> str:

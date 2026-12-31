@@ -54,6 +54,9 @@ class Finding:
 
 
 Check = Callable[[profiles_mod.ProfileSnapshot, list[Route]], list[Finding]]
+# (check name, reason) of each check Hermes could not answer, with the profiles it was skipped on.
+Skipped = dict[tuple[str, str], list[str]]
+MAX_NAMED = 5  # profiles named in one note
 
 
 def finding_code(profile: str, check: str, key_path: list, observed: Any) -> str:
@@ -91,8 +94,21 @@ def routes_for(snapshot: profiles_mod.ProfileSnapshot) -> list[Route]:
     return build_routes(snapshot.config, models_mod.switched_for(snapshot.path))
 
 
+def skipped_notes(skipped: Skipped) -> list[str]:
+    """One line for each check that did not run and why, however many profiles that was on."""
+    notes = []
+    for (check, reason), names in skipped.items():
+        if len(names) == 1:
+            notes.append(f"profile {names[0]}: the {check} check did not run ({reason})")
+            continue
+        more = f" and {len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else ""
+        listed = ", ".join(names[:MAX_NAMED]) + more
+        notes.append(f"the {check} check did not run on {len(names)} profiles: {listed} ({reason})")
+    return notes
+
+
 def _profile_entry(
-    snapshot: profiles_mod.ProfileSnapshot, active: str, checks: list[Check], terminal: bool = False
+    snapshot: profiles_mod.ProfileSnapshot, active: str, checks: list[Check], terminal: bool, skipped: Skipped
 ) -> dict:
     entry = {
         "name": clean(snapshot.name),
@@ -106,7 +122,7 @@ def _profile_entry(
         return entry
     route_list = routes_for(snapshot)
     entry["routes"] = [r.to_dict() for r in route_list]
-    entry["findings"] = [f.to_dict() for f in findings_for(snapshot, active, checks, route_list, terminal)]
+    entry["findings"] = [f.to_dict() for f in findings_for(snapshot, active, checks, route_list, terminal, skipped)]
     entry["receipts"] = receipts_summary(snapshot.path)
     return entry
 
@@ -117,15 +133,24 @@ def findings_for(
     checks: list[Check] | None = None,
     route_list: list[Route] | None = None,
     terminal: bool = False,
+    skipped: Skipped | None = None,
 ) -> list[Finding]:
-    """The profile's findings with codes and fix commands, raw values intact for the fix flow."""
+    """The profile's findings with codes and fix commands, raw values intact for the fix flow.
+
+    A check that Hermes cannot answer is left out and recorded in `skipped`; the others still report.
+    """
     if snapshot.status != "ok" or snapshot.config is None:
         return []
     checks = default_checks() if checks is None else checks
     route_list = routes_for(snapshot) if route_list is None else route_list
     findings: list[Finding] = []
     for check in checks:
-        findings.extend(check(snapshot, route_list))
+        try:
+            findings.extend(check(snapshot, route_list))
+        except adapter.Unresolved as exc:
+            if skipped is not None:
+                key = (check.__module__.rpartition(".")[2], clean(exc, 200))
+                skipped.setdefault(key, []).append(clean(snapshot.name))
     findings.sort(key=lambda f: (severity_rank(f.severity), f.check))
     for f in findings:
         f.profile = snapshot.name
@@ -146,15 +171,19 @@ def build_report(
 ) -> dict:
     """The report for every profile, or for one profile when `only` names it.
 
-    `terminal` is for the shell: every fix command is then one that runs there.
+    `terminal` is for the shell: every fix command is then one that runs there. `notes` says what
+    could not be read at all, so an empty or clean-looking report is never mistaken for a clean one.
     """
     active = active or profiles_mod.active_profile()
     checks = default_checks() if checks is None else checks
-    if only is not None:
-        found = profiles_mod.find_profile(only)
-        fleet = [found] if found is not None else []
-    else:
-        fleet = profiles_mod.read_fleet()
+    notes: list[str] = []
+    skipped: Skipped = {}
+    try:
+        fleet = profiles_mod.read_fleet() if only is None else [profiles_mod.find_profile(only)]
+    except adapter.Unresolved as exc:
+        fleet = []
+        notes.append(clean(exc, 200))
+    entries = [_profile_entry(snapshot, active, checks, terminal, skipped) for snapshot in fleet if snapshot is not None]
     return {
         "schema_version": SCHEMA_VERSION,
         "hermes_version": adapter.hermes_version(),
@@ -162,6 +191,6 @@ def build_report(
         "read_only": True,
         "cannot_apply": CANNOT_APPLY,
         "active_profile": clean(active),
-        "profiles": [_profile_entry(snapshot, active, checks, terminal) for snapshot in fleet],
-        "notes": [],
+        "profiles": entries,
+        "notes": [*notes, *skipped_notes(skipped)],
     }

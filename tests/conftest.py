@@ -61,6 +61,18 @@ def hermes_home(tmp_path, monkeypatch):
 
 
 @pytest.fixture
+def no_output_reservation(monkeypatch):
+    """Price every route as if Hermes kept no output tokens free.
+
+    How much Hermes reserves differs between versions, and test_session_parity.py checks it against
+    real sessions. A test about tuneup's own arithmetic or wording uses this to have one right answer.
+    """
+    from tuneup import hermes_adapter
+
+    monkeypatch.setattr(hermes_adapter, "_output_reservation", lambda *args, **kwargs: None)
+
+
+@pytest.fixture
 def make_profile(hermes_home):
     """Write a config.yaml for the default home (name "default") or a named profile."""
 

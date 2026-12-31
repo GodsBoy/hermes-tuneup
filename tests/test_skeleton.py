@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import yaml
@@ -20,6 +21,20 @@ def test_manifest_has_required_catalogue_fields():
     assert manifest["requires_hermes"].startswith(">=")
     assert manifest["manifest_version"] == 2
     assert manifest["license"] == "MIT"
+
+
+def test_every_place_that_names_the_version_agrees():
+    version = _manifest()["version"]
+    pane = json.loads((REPO_ROOT / "dashboard" / "manifest.json").read_text(encoding="utf-8"))
+    assert pane["version"] == version
+    assert f'version = "{version}"' in (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert f"version-{version}-" in (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+
+
+def test_ci_tests_the_oldest_hermes_the_manifest_allows():
+    oldest = _manifest()["requires_hermes"].removeprefix(">=")
+    workflow = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert f'"name": "v{oldest}"' in workflow
 
 
 def test_register_records_exactly_what_the_manifest_declares(recording_ctx):

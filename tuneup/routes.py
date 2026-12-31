@@ -58,16 +58,17 @@ def _main_identity(config: dict) -> tuple[str, str]:
     return str(model or ""), str(config.get("provider") or "")
 
 
-def _fallback_identities(config: dict) -> list[tuple[str, str]]:
-    found: list[tuple[str, str]] = []
+def _fallbacks(config: dict) -> list[tuple[str, str, dict]]:
+    """(model, provider, config entry) of each fallback; the entry may set its own endpoint."""
+    found: list[tuple[str, str, dict]] = []
     entries = config.get("fallback_providers")
     if isinstance(entries, list):
         for entry in entries:
             if isinstance(entry, dict) and entry.get("model"):
-                found.append((str(entry["model"]), str(entry.get("provider") or "")))
+                found.append((str(entry["model"]), str(entry.get("provider") or ""), entry))
     legacy = config.get("fallback_model")
     if isinstance(legacy, dict) and legacy.get("model"):
-        found.append((str(legacy["model"]), str(legacy.get("provider") or "")))
+        found.append((str(legacy["model"]), str(legacy.get("provider") or ""), legacy))
     return found
 
 
@@ -96,7 +97,10 @@ def _summariser_route(config: dict) -> Route | None:
             window = adapter.Window(int(aux["context_length"]), "config", False)
         else:
             window = adapter.resolve_window(config, model, provider, main_route=False)
-    except (adapter.Unresolved, TypeError, ValueError) as exc:
+    except (TypeError, ValueError):
+        note = "auxiliary.compression.context_length is not a whole number"
+        return Route("summariser", model, provider, status="unresolved", note=note)
+    except adapter.Unresolved as exc:
         return Route("summariser", model, provider, status="unresolved", note=str(exc))
     return Route(
         "summariser",
@@ -116,6 +120,8 @@ def _explain(window: adapter.Window, trigger: int, pct: float, factors: dict) ->
         reasons.append("lowered to the summariser's window")
     elif factors.get("cap") and factors["cap"] == trigger and factors.get("ratio_trigger", 0) > trigger:
         reasons.append(f"capped by threshold_tokens instead of {format_tokens(factors['ratio_trigger'])}")
+    elif factors.get("output_reservation"):
+        reasons.append(f"{format_tokens(factors['output_reservation'])} kept free for the reply")
     if factors.get("matched_rule"):
         reasons.append(f"rule '{factors['matched_rule']}' sets {round(factors['base_percent'] * 100)}%")
     if factors.get("floor_applied"):
@@ -125,7 +131,16 @@ def _explain(window: adapter.Window, trigger: int, pct: float, factors: dict) ->
     return text + (": " + "; ".join(reasons) if reasons else "")
 
 
-def _route(role: str, model: str, provider: str, config: dict, *, ceiling: int | None, extra_cap: int | None) -> Route:
+def _route(
+    role: str,
+    model: str,
+    provider: str,
+    config: dict,
+    *,
+    ceiling: int | None,
+    extra_cap: int | None = None,
+    endpoint: dict | None = None,
+) -> Route:
     name, prov = model, provider
     if not model:
         return Route(role, name, prov, status="unresolved", note="no model configured")
@@ -139,7 +154,7 @@ def _route(role: str, model: str, provider: str, config: dict, *, ceiling: int |
             existing = compression.get("threshold_tokens")
             compression["threshold_tokens"] = min(extra_cap, existing) if isinstance(existing, int) and existing > 0 else extra_cap
             route_config = {**config, "compression": compression}
-        preview = adapter.preview_trigger(route_config, model, provider, window.tokens)
+        preview = adapter.preview_trigger(route_config, model, provider, window.tokens, endpoint)
     except adapter.Unresolved as exc:
         return Route(role, name, prov, status="unresolved", note=str(exc))
     trigger = preview.tokens
@@ -189,17 +204,20 @@ def build_routes(config: dict, switched=()) -> list[Route]:
     summariser = _summariser_route(config)
     ceiling = summariser.window if summariser is not None and summariser.status == "resolved" else None
     main_model, main_provider = _main_identity(config)
-    found = [_route("main", main_model, main_provider, config, ceiling=ceiling, extra_cap=None)]
-    for model, provider in _fallback_identities(config):
-        found.append(_route("fallback", model, provider, config, ceiling=ceiling, extra_cap=None))
+    found = [_route("main", main_model, main_provider, config, ceiling=ceiling)]
+    for model, provider, entry in _fallbacks(config):
+        found.append(_route("fallback", model, provider, config, ceiling=ceiling, endpoint=entry))
     delegation = _section(config, "delegation")
     child_model = str(delegation.get("model") or "") or main_model
-    child_provider = str(delegation.get("provider") or "") or main_provider
+    child_provider = adapter.subagent_provider(delegation, main_provider)
     try:
-        child_cap = adapter.delegation_cap(delegation.get("compression_threshold_tokens"))
-    except adapter.Unresolved:
-        child_cap = None
-    found.append(_route("delegation", child_model, child_provider, config, ceiling=ceiling, extra_cap=child_cap))
+        cap = adapter.delegation_cap(delegation.get("compression_threshold_tokens"))
+        child = _route(
+            "delegation", child_model, child_provider, config, ceiling=ceiling, extra_cap=cap, endpoint=delegation
+        )
+    except adapter.Unresolved as exc:
+        child = Route("delegation", child_model, child_provider, status="unresolved", note=str(exc))
+    found.append(child)
     # A switched model is skipped when a route built so far already runs it, compared as Hermes runs
     # both, so a seen model already declared is added once. Only an exact match counts: a configured
     # route with no provider (or "auto") is not the same route as a model seen on a named provider,
@@ -213,7 +231,7 @@ def build_routes(config: dict, switched=()) -> list[Route]:
         if wanted in taken:
             continue
         taken.append(wanted)
-        found.append(_route(role, model, provider, config, ceiling=ceiling, extra_cap=None))
+        found.append(_route(role, model, provider, config, ceiling=ceiling))
     if summariser is not None:
         found.append(summariser)
     return found
