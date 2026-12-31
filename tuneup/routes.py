@@ -209,7 +209,7 @@ def build_routes(config: dict, switched=()) -> list[Route]:
         found.append(_route("fallback", model, provider, config, ceiling=ceiling, endpoint=entry))
     delegation = _section(config, "delegation")
     child_model = str(delegation.get("model") or "") or main_model
-    child_provider = str(delegation.get("provider") or "") or main_provider
+    child_provider = adapter.subagent_provider(delegation, main_provider)
     try:
         cap = adapter.delegation_cap(delegation.get("compression_threshold_tokens"))
         child = _route(

@@ -77,11 +77,14 @@ function RouteRow({ route }) {
   })
 }
 
-function ProfileCard({ profile }) {
+function ProfileCard({ profile, notes }) {
   const main = (profile.routes || []).find(r => r.role === 'main')
   const others = (profile.routes || []).filter(r => r.role !== 'main')
   // Models the profile switches to: shown on every card, so a clean card still says what it checked.
   const switched = others.filter(r => r.role === 'declared' || r.role === 'seen')
+  const unresolved = others.filter(r => r.status === 'unresolved' && !switched.includes(r))
+  // A route or check that could not be read may hide a finding, so the card must not look clean.
+  const partial = notes.length > 0 || (profile.routes || []).some(r => r.status === 'unresolved')
   const findings = [...(profile.findings || [])].sort((a, b) => (SEVERITY_ORDER[a.severity] ?? 3) - (SEVERITY_ORDER[b.severity] ?? 3))
   const header = jsxs('div', {
     className: 'flex items-center gap-2',
@@ -101,9 +104,9 @@ function ProfileCard({ profile }) {
       className: 'flex flex-col gap-1 rounded border border-(--ui-stroke-secondary) p-2',
       children: [
         header,
-        jsx('div', { className: 'text-xs text-(--ui-text-secondary)', children: 'No findings' }),
+        jsx('div', { className: 'text-xs text-(--ui-text-secondary)', children: partial ? 'No findings from what could be checked' : 'No findings' }),
         main ? jsx(RouteRow, { route: main }) : null,
-        ...switched.map((r, i) => jsx(RouteRow, { route: r }, `${r.role}-${i}`))
+        ...[...switched, ...unresolved].map((r, i) => jsx(RouteRow, { route: r }, `${r.role}-${i}`))
       ]
     })
   }
@@ -158,7 +161,7 @@ function TuneupPane({ ctx }) {
           ]
         }),
         profiles.length
-          ? profiles.map(p => jsx(ProfileCard, { profile: p }, p.name))
+          ? profiles.map(p => jsx(ProfileCard, { profile: p, notes }, p.name))
           : !notes.length && jsx(EmptyState, { title: 'No Hermes profiles found' }),
         ...notes.map(note => jsx('div', { className: 'text-xs text-(--ui-text-tertiary)', children: note }, note))
       ]

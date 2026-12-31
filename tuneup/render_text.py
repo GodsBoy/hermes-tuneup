@@ -31,12 +31,28 @@ def header(entry: dict) -> str:
 
 def route_line(route: dict) -> str:
     """One route under its label ("you switch to" for a declared model), for chat and terminal."""
-    detail = route["explain"] or route["note"] or route["status"]
+    detail = f"unresolved ({route['note']})" if route["status"] == "unresolved" else route["explain"]
     return f"{route['label']}: {route['model']} on {route['provider']} {detail}"
 
 
 def _switched_lines(entry: dict) -> list[str]:
     return [route_line(r) for r in entry.get("routes", []) if r["role"] in SWITCHED_ROLES]
+
+
+def _unresolved_lines(entry: dict) -> list[str]:
+    """Routes without a trigger that no other line names: the header has the main one, _switched_lines the
+    models you switch to."""
+    named = ("main", *SWITCHED_ROLES)
+    return [route_line(r) for r in entry.get("routes", []) if r["status"] == "unresolved" and r["role"] not in named]
+
+
+def _no_findings(entry: dict, notes: list[str], clean: str) -> list[str]:
+    """What stands where findings would: `clean` only if every route and check could be read."""
+    if entry["status"] != "ok":
+        return []  # the header says why
+    if notes or any(r["status"] == "unresolved" for r in entry.get("routes", [])):
+        return ["No findings from what could be checked."]
+    return [clean]
 
 
 def finding_block(f: dict) -> str:
@@ -74,8 +90,9 @@ def render_active(rep: dict, cap: int | None = None) -> str:
     switched = _switched_lines(entry)
     receipts = f"Receipts: {entry['receipts']['text']}" if entry.get("receipts") else ""
     blocks = [finding_block(f) for f in findings]
-    if not blocks and not rep["notes"]:
-        blocks = ["No findings: this profile's compaction settings look right."]
+    if not blocks:
+        blocks = _no_findings(entry, rep["notes"], "No findings: this profile's compaction settings look right.")
+    unresolved = _unresolved_lines(entry)
 
     def assemble(lines: list[str], kept: list[str], dropped: int) -> str:
         parts = [header(entry), *lines]
@@ -87,7 +104,7 @@ def render_active(rep: dict, cap: int | None = None) -> str:
         parts += kept
         if dropped:
             parts.append(f"{dropped} more, run {hermes_command(rep['active_profile'], 'tuneup check')}")
-        parts += [*rep["notes"], tail]
+        parts += [*unresolved, *rep["notes"], tail]
         return "\n".join(parts)
 
     lines = list(switched)
@@ -118,8 +135,8 @@ def render_fleet(rep: dict) -> str:
             out.append(f"  {route_line(route)}")
         for f in sorted(entry.get("findings", []), key=lambda f: severity_rank(f["severity"])):
             out.append("  " + finding_block(f).replace("\n", "\n  "))
-        if entry["status"] == "ok" and not entry.get("findings"):
-            out.append("  No findings.")
+        if not entry.get("findings"):
+            out += [f"  {line}" for line in _no_findings(entry, rep["notes"], "No findings.")]
         out.append("")
     out += [*rep["notes"], fleet_line(rep)]
     return "\n".join(out)

@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable, Iterator
+from urllib.parse import urlsplit
 
 from .config_access import section as _section
 
@@ -63,10 +64,14 @@ _ENTRY_POINTS: dict[str, list[tuple[int, tuple[str, ...]]]] = {
     "agent.model_metadata:_longest_key_match": [_called(2)],
     "hermes_cli.auth:PROVIDER_REGISTRY": [],
     "hermes_cli.config:DEFAULT_CONFIG": [],
+    "hermes_cli.config:is_managed": [_called(0)],
+    "hermes_cli.config:read_raw_config": [_called(0)],
+    "hermes_cli.config:save_config": [_called(1)],
     "hermes_cli.config_effective:load_user_config_effective": [_called(1, "fail_closed")],
     "hermes_cli.model_normalize:normalize_model_for_provider": [_called(2)],
     "hermes_cli.model_normalize:_AGGREGATOR_PROVIDERS": [],
     "hermes_cli.models:normalize_provider": [_called(1)],
+    "hermes_cli.profiles:get_active_profile_name": [_called(0)],
     "hermes_cli.profiles:list_profile_names": [_called(0)],
     "hermes_cli.profiles:get_profile_dir": [_called(1)],
     "hermes_cli.providers:resolve_custom_provider": [_called(2)],
@@ -79,6 +84,7 @@ _ENTRY_POINTS: dict[str, list[tuple[int, tuple[str, ...]]]] = {
 # Needed as well where Hermes decides the output reservation from the route.
 _ROUTE_RESERVATION = "agent.compaction.output_reservation:route_output_reservation"
 _ROUTE_RESERVATION_ENTRY_POINTS = {
+    "agent.model_metadata_http:offline": [_called(1)],
     "agent.models_dev:cached_catalog_only": [_called(0)],
     "hermes_cli.runtime_provider:_api_key_provider_api_mode": [_called(5, "opencode_by_model")],
 }
@@ -436,15 +442,20 @@ def _custom_endpoint(config: dict, provider: str) -> tuple[str, str]:
 
 
 def _endpoint(config: dict, provider: str, pinned: dict | None) -> tuple[str, str]:
-    """(base URL, configured API mode) of a route: its own pin, the main model's, or the provider's default."""
+    """(base URL, configured API mode) of a route.
+
+    In Hermes' order: the route's own pin, the entry of a provider the user defines (model.base_url and
+    model.api_mode do not apply to it), the main model's when the provider is the same, the provider's default.
+    """
     main = _section(config, "model")
     pinned = pinned or {}
-    if not pinned.get("base_url") and runtime_identity("", str(main.get("provider") or ""))[1] == provider:
-        pinned = {**main, **{k: v for k, v in pinned.items() if v}}
+    if not pinned.get("base_url"):
+        base_url, api_mode = _custom_endpoint(config, provider) if provider != "custom" else ("", "")
+        if base_url:
+            return base_url, str(pinned.get("api_mode") or api_mode)
+        if runtime_identity("", str(main.get("provider") or ""))[1] == provider:
+            pinned = {**main, **{k: v for k, v in pinned.items() if v}}
     base_url, api_mode = (str(pinned.get(k) or "").strip() for k in ("base_url", "api_mode"))
-    if not base_url:
-        base_url, custom_mode = _custom_endpoint(config, provider)
-        api_mode = api_mode or custom_mode
     if not base_url:
         from hermes_cli.auth import PROVIDER_REGISTRY
         from providers import get_provider_profile
@@ -466,20 +477,14 @@ def _output_reservation(config: dict, model: str, provider: str, pinned: dict | 
 
     model, provider = runtime_identity(model, provider)
     decided_by_wire = _lookup(_ROUTE_RESERVATION) is not None
+    if not decided_by_wire and _compressor_max_tokens.__module__ != "agent.agent_init":
+        # Only the older rule, which looks at the provider alone, lives in agent_init itself.
+        raise Unresolved(f"Hermes {hermes_version()} does not provide {_ROUTE_RESERVATION.replace(':', '.')}")
     if decided_by_wire and provider == "moa":
         # Hermes would resolve the aggregator's API key here, so ask for the aggregator's route instead.
         aggregator = _moa_aggregator(config, model)
         return _output_reservation(config, *aggregator) if aggregator else None
     base_url, api_mode = _endpoint(config, provider, pinned)
-    if decided_by_wire:
-        _require(*_ROUTE_RESERVATION_ENTRY_POINTS)
-        from agent.models_dev import cached_catalog_only
-        from hermes_cli.runtime_provider import _api_key_provider_api_mode
-
-        with cached_catalog_only():
-            api_mode = _api_key_provider_api_mode(
-                provider, {"provider": provider, "api_mode": api_mode}, "", base_url, model, opencode_by_model=True
-            )
     agent = SimpleNamespace(
         model=model,
         provider=provider,
@@ -489,7 +494,19 @@ def _output_reservation(config: dict, model: str, provider: str, pinned: dict | 
         request_overrides={},
         _max_tokens_param=lambda value: {"max_tokens": value},
     )
-    return _compressor_max_tokens(agent)
+    if not decided_by_wire:
+        return _compressor_max_tokens(agent)
+    _require(*_ROUTE_RESERVATION_ENTRY_POINTS)
+    from agent.model_metadata_http import offline
+    from agent.models_dev import cached_catalog_only
+    from hermes_cli.runtime_provider import _api_key_provider_api_mode
+
+    # offline() also makes Hermes read model_overrides from this config, not from the active profile's.
+    with offline(config), cached_catalog_only():
+        agent.api_mode = _api_key_provider_api_mode(
+            provider, {"provider": provider, "api_mode": api_mode}, "", base_url, model, opencode_by_model=True
+        )
+        return _compressor_max_tokens(agent)
 
 
 @_asks_hermes(
@@ -554,6 +571,31 @@ def delegation_cap(raw: Any) -> int | None:
     return _child_compression_cap_tokens(raw)
 
 
+def subagent_provider(delegation: dict, main_provider: str) -> str:
+    """The provider Hermes runs a subagent on: a delegation.base_url makes the subagent leave the parent's.
+
+    Mirrors Hermes' delegation resolver, which cannot be asked because it also resolves the API key.
+    Whether a key is set changes the answer; the key itself is not looked at.
+    """
+    provider = str(delegation.get("provider") or "").strip()
+    base_url = str(delegation.get("base_url") or "").strip()
+    if not base_url or provider.lower() in ("bedrock", "vertex", "google", "google-genai"):
+        return provider or main_provider
+    if provider.lower() not in ("", "auto", "custom") and not delegation.get("api_key"):
+        # Newer Hermes keeps a named provider, with its own key, on the URL.
+        if _accepts(_lookup("agent.subagents.config:_runtime_provider_credentials"), [_called(3)]):
+            return provider
+    try:
+        host = urlsplit(base_url).hostname
+    except ValueError:  # malformed, so neither of the hosts below
+        host = None
+    if host == "api.anthropic.com":
+        return "anthropic"
+    if host == "chatgpt.com" and "/backend-api/codex" in base_url.lower():
+        return "openai-codex"
+    return "custom"
+
+
 @_asks_hermes("read the reasoning effort", "hermes_constants:parse_reasoning_effort")
 def parse_reasoning_effort(raw: Any) -> dict | None:
     """Hermes' reading of a reasoning effort: None if unset or unknown, {"enabled": False} if disabled."""
@@ -582,16 +624,15 @@ def profile_home(profile_dir: Path) -> Iterator[Path]:
         reset_hermes_home_override(token)
 
 
+@_asks_hermes("say whether the config is managed", "hermes_cli.config:is_managed")
 def is_managed() -> bool:
     """True when an administrator manages this config and Hermes refuses user writes."""
     from hermes_cli.config import is_managed as _is_managed
 
-    try:
-        return bool(_is_managed())
-    except Exception:
-        return False
+    return bool(_is_managed())
 
 
+@_asks_hermes("write the config", "hermes_cli.config:read_raw_config", "hermes_cli.config:save_config")
 def write_value(key_path: list, value: Any) -> None:
     """Set one key on a fresh read of the current home's config.yaml and save it through Hermes.
 

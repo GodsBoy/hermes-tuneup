@@ -25,8 +25,11 @@ def _list_fixable(active: str) -> str:
         snapshot = profiles.find_profile(active)
     except adapter.Unresolved as exc:
         return f"tuneup: {exc}"
-    notes: list[str] = []
-    findings = report.findings_for(snapshot, active, notes=notes) if snapshot is not None else []
+    if snapshot is not None and snapshot.status != "ok":
+        return f"tuneup: profile {active} could not be read ({snapshot.note})."
+    skipped: report.Skipped = {}
+    findings = report.findings_for(snapshot, active, skipped=skipped) if snapshot is not None else []
+    notes = report.skipped_notes(skipped)
     if not findings and not notes:
         return "Nothing to fix on this profile."
     lines = [f"  {f.code}  [{f.severity.upper()}] {f.check}" for f in findings]

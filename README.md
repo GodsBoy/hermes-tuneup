@@ -190,6 +190,8 @@ Hermes' plugin API does not expose the compaction resolver, the window lookup or
 - Matches the room those builds keep free for the reply on Claude and some other routes, and says so next to the trigger.
 - A Hermes change tuneup does not know yet now affects only the routes and checks that need it. Every surface names what could not be read, and `hermes tuneup check` exits 2.
 - A subagent route whose cap cannot be read is reported as unresolved, not priced as if it had no cap.
+- A subagent with its own `delegation.base_url` is priced on that endpoint. Before, it was priced on the main model's provider, which could show a trigger that was far too low.
+- `/tuneup`, the terminal report and the Desktop pane no longer say a profile looks right when one of its routes or checks could not be read.
 
 ## Development
 
